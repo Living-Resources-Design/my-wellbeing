@@ -38,7 +38,7 @@ function groupedSymptomChips(id,selected,ratings,mode){
  }).join('');
  root.querySelectorAll('.chip').forEach(b=>b.onclick=()=>chooseSeverity(mode,b.dataset.item));
 }
-function drawDailyChips(){groupedSymptomChips('dailySymptoms',dailySelected,dailyRatings,'daily');chips('dailySupplements',db.supplements,selectedSupp,s=>{toggle(selectedSupp,s);drawDailyChips()});chips('moodChips',['1 😞','2 😕','3 😐','4 🙂','5 😄'],[`${mood} ${['','😞','😕','😐','🙂','😄'][mood]}`],s=>{mood=Number(s[0]);drawDailyChips()})}
+function drawDailyChips(){groupedSymptomChips('dailySymptoms',dailySelected,dailyRatings,'daily');if($('dailySupplements'))chips('dailySupplements',db.supplements,selectedSupp,s=>{toggle(selectedSupp,s);drawDailyChips()});chips('moodChips',['1 😞','2 😕','3 😐','4 🙂','5 😄'],[`${mood} ${['','😞','😕','😐','🙂','😄'][mood]}`],s=>{mood=Number(s[0]);drawDailyChips()})}
 function decorateSymptomChips(id,ratings){$(id).querySelectorAll('.chip').forEach(b=>{let name=b.dataset.item;if(ratings[name]!==undefined)b.textContent=name+' · '+ratings[name]+'/10'})}function renderSeverities(){$('dailySeverity').innerHTML=dailySelected.map(s=>`<input type="hidden" data-severity="${safe(s)}" value="${dailyRatings[s]??5}">`).join('')}
 function loadDaily(){let d=db.daily[day()]||{};dailySelected=[...(d.symptoms||[])].map(x=>typeof x==='string'?x:x.name);dailyRatings={};(d.symptoms||[]).forEach(x=>{if(typeof x==='object')dailyRatings[x.name]=Number(x.severity)});selectedSupp=[...(d.supplements||[])];mood=d.mood||3;$('dailyNotes').value=d.notes||'';drawDailyChips();renderSeverities()}
 function saveDaily(){
