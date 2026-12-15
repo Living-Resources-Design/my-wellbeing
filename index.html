@@ -193,47 +193,218 @@ function init(){$('todayLabel').textContent=new Date().toLocaleDateString(undefi
 </script><div id="setupOverlay" class="hide" style="position:fixed;inset:0;z-index:90;background:#f7f5ee;overflow:auto;padding:20px 14px 45px"><div style="max-width:700px;margin:auto"><div class="card"><h1>🌿 Welcome to My Wellbeing</h1><p>Choose the symptoms you'd like to track. You can change them whenever you like.</p><p class="tiny">Your selection is private to your account. You can add your own symptoms below.</p><div id="setupChoices"></div><label>Add your own symptom</label><div class="row"><select id="setupCategory" aria-label="Symptom category"><option value="gut">Gut &amp; digestion</option><option value="urinary">Urinary &amp; pelvic</option><option value="neuro" selected>Neurological &amp; pain</option><option value="asthma">Asthma &amp; breathing</option></select><input id="setupCustom" placeholder="e.g. Headaches"><button onclick="addCustomSymptom(true)">Add</button></div><p class="tiny" id="setupCount"></p><button class="primary" style="width:100%" onclick="finishSymptomSetup()">Start my diary →</button></div></div></div><div id="symptomManager" class="hide" style="position:fixed;inset:0;z-index:91;background:#f7f5ee;overflow:auto;padding:20px 14px 45px"><div style="max-width:700px;margin:auto"><div class="card"><h2>Manage my symptoms</h2><p class="tiny">Uncheck to hide. Rename or remove from your current list without erasing old records.</p><div id="managerChoices"></div><label>New symptom</label><div class="row"><select id="managerCategory" aria-label="Symptom category"><option value="gut">Gut &amp; digestion</option><option value="urinary">Urinary &amp; pelvic</option><option value="neuro" selected>Neurological &amp; pain</option><option value="asthma">Asthma &amp; breathing</option></select><input id="managerCustom" placeholder="Symptom name"><button onclick="addCustomSymptom(false)">Add</button></div><button class="primary" style="width:100%;margin-top:16px" onclick="closeSymptomManager()">Done</button></div></div></div><div class="severity-overlay hide" id="severityOverlay" aria-hidden="true"><div class="severity-dialog" role="dialog" aria-modal="true" aria-labelledby="severityTitle"><h2 id="severityTitle">Symptom</h2><p id="severityHint" class="tiny">How severe is this symptom?</p><p class="tiny muted">0 = no discomfort · 10 = worst imaginable</p><div class="severity-grid" id="severityNumbers"></div><div class="severity-actions"><button type="button" id="severityRemove" class="danger">Remove</button><button type="button" id="severityCancel">Cancel</button></div></div></div><script type="module">
 import {createClient} from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 const client=createClient('https://yzyyijabboricmfodils.supabase.co','sb_publishable_ZTE5aK4WbrPUnz3pRE04ng_NU_9rWgc',{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
-let user=null, enabled=false, busy=false, timer=null, pending=false;
+let user=null, enabled=false, busy=false, timer=null, pending=false, activeAccount='', cloudRevision=null;
 const status=t=>document.getElementById('cloudStatus').textContent=t;
 const loggedIn=document.getElementById('cloudLoggedIn'),loggedOut=document.getElementById('cloudLoggedOut');
 const syncKey=()=>user?'wellbeing_cloud_enabled_'+user.id:'';
 const lastKey=()=>user?'wellbeing_cloud_last_'+user.id:'';
-function show(){loggedIn.classList.toggle('hide',!user);loggedOut.classList.toggle('hide',!!user);document.getElementById('cloudAccount').textContent=user?'Signed in: '+user.email:'';if(!user)return status('Cloud sync is off. Your entries remain on this phone.');let last=localStorage.getItem(lastKey());status(enabled?(last?'✓ Last successful cloud sync: '+new Date(last).toLocaleString():'Cloud sync enabled; waiting for first successful save.'):'Signed in. Choose Upload or Restore to start syncing.');}
-async function getSnapshot(){const {data,error}=await client.from('health_entries').select('id,data').eq('entry_type','daily_checkin').eq('data->>kind','full_snapshot').order('updated_at',{ascending:false}).limit(1);if(error)throw error;return data?.[0]||null;}
-async function preserveVersion(snap){if(!snap?.data?.records)return;const prev=snap.data;const date=String(prev.saved_at||'').slice(0,10);const {data:existing,error:lookupError}=await client.from('health_entries').select('id').eq('data->>kind','snapshot_history').eq('data->>source_day',date).limit(1);if(lookupError)throw lookupError;if(existing?.length)return;const {error}=await client.from('health_entries').insert({entry_type:'daily_checkin',data:{kind:'snapshot_history',source_day:date,saved_at:prev.saved_at||new Date().toISOString(),records:prev.records}});if(error)throw error;}
-async function upload(){if(!user||!enabled)return;if(busy){pending=true;return;}busy=true;try{const snap=await getSnapshot();const payload={kind:'full_snapshot',version:2,saved_at:new Date().toISOString(),records:JSON.parse(JSON.stringify(db))};if(snap){await preserveVersion(snap);}let result;if(snap)result=await client.from('health_entries').update({data:payload,recorded_at:new Date().toISOString(),updated_at:new Date().toISOString()}).eq('id',snap.id);else result=await client.from('health_entries').insert({entry_type:'daily_checkin',data:payload});if(result.error)throw result.error;const t=new Date().toISOString();localStorage.setItem(lastKey(),t);status('✓ Last successful cloud sync: '+new Date(t).toLocaleString());}catch(e){status('⚠ Cloud sync failed; data remains on this phone. '+e.message);}finally{busy=false;if(pending){pending=false;queue();}}}
-function queue(){if(!enabled||!user)return;clearTimeout(timer);timer=setTimeout(upload,1400);status('Saving to cloud…');}
+const pendingKey=()=>user?'wellbeing_cloud_pending_'+user.id:'';
+const markPending=()=>{if(user)localStorage.setItem(pendingKey(),'yes')};
+const clearPending=()=>{if(user)localStorage.removeItem(pendingKey())};
+const hasPending=()=>user&&localStorage.getItem(pendingKey())==='yes';
+function show(){
+ loggedIn.classList.toggle('hide',!user);loggedOut.classList.toggle('hide',!!user);
+ document.getElementById('cloudAccount').textContent=user?'Signed in: '+user.email:'';
+ if(!user)return status('Cloud sync is off. Sign in to back up records.');
+ if(!enabled)return status('Cloud sync paused. Your local records are retained.');
+ if(hasPending())return status(navigator.onLine?'Changes saved on device; cloud upload pending.':'Offline: saved on device, waiting to sync.');
+ const last=localStorage.getItem(lastKey());
+ status(last?'✓ Cloud synced: '+new Date(last).toLocaleString():'Cloud sync enabled.');
+}
+async function getSnapshot(){
+ const {data,error}=await client.from('health_entries').select('id,data,updated_at')
+ .eq('entry_type','daily_checkin').eq('data->>kind','full_snapshot')
+ .order('updated_at',{ascending:false}).limit(1);
+ if(error)throw error;
+ return data?.[0]||null;
+}
+async function preserveVersion(snap){
+ if(!snap?.data?.records)return;
+ const prev=snap.data,date=String(prev.saved_at||'').slice(0,10);
+ const {data:existing,error:lookupError}=await client.from('health_entries').select('id')
+ .eq('data->>kind','snapshot_history').eq('data->>source_day',date).limit(1);
+ if(lookupError)throw lookupError;
+ if(existing?.length)return;
+ const {error}=await client.from('health_entries').insert({entry_type:'daily_checkin',data:{
+ kind:'snapshot_history',source_day:date,saved_at:prev.saved_at||new Date().toISOString(),records:prev.records}});
+ if(error)throw error;
+}
+function recordKey(item){
+ if(item?.id)return 'id:'+item.id;
+ return 'content:'+JSON.stringify(item);
+}
+function mergeArrays(a,b){
+ const result=[],seen=new Set();
+ for(const item of [...(Array.isArray(a)?a:[]),...(Array.isArray(b)?b:[])]){
+  const k=recordKey(item);
+  if(!seen.has(k)){seen.add(k);result.push(item)}
+ }
+ return result;
+}
+function mergeDiary(cloud,local){
+ if(!cloud)return local;
+ if(!local)return cloud;
+ const merged={...cloud,...local};
+ for(const key of ['peaks','quick','bowel','foods','urinePH','moodLogs'])
+  merged[key]=mergeArrays(cloud[key],local[key]);
+ // Preserve both sets of dated readings; never replace a newer daily check-in with an older one.
+ merged.daily={...(cloud.daily||{})};
+ for(const [date,item] of Object.entries(local.daily||{})){
+  const prev=merged.daily[date];
+  if(!prev||String(item.time||'')>=String(prev.time||''))merged.daily[date]=item;
+ }
+ merged.medTaken={...(cloud.medTaken||{})};
+ for(const [date,items] of Object.entries(local.medTaken||{}))
+  merged.medTaken[date]={...(merged.medTaken[date]||{}),...items};
+ merged.symptomPrefs={...(cloud.symptomPrefs||{}),...(local.symptomPrefs||{})};
+ merged.symptomPrefs.items=[...new Set([...(cloud.symptomPrefs?.items||[]),...(local.symptomPrefs?.items||[])])];
+ merged.symptomPrefs.categories={...(cloud.symptomPrefs?.categories||{}),...(local.symptomPrefs?.categories||{})};
+ merged.supplements=[...new Set([...(cloud.supplements||[]),...(local.supplements||[])])];
+ merged.medItems=mergeArrays(cloud.medItems,local.medItems);
+ return merged;
+}
+function accountLocal(id){
+ try{return JSON.parse(localStorage.getItem('wellbeing_v1_user_'+id))}catch{return null}
+}
+function installMerged(records){
+ // Do not use forceCloud=true: it would discard newer local entries.
+ setAccountDiary(user.id,null,false);
+ db=records;
+ symptoms=[...(db.symptomPrefs?.items||[])];
+ localStorage.setItem(KEY,JSON.stringify(db));
+ init();
+}
+async function upload(){
+ if(!user||!enabled)return;
+ if(busy){pending=true;return}
+ busy=true;
+ try{
+  // Fetch before every write: cloud could have changed on another device.
+  const snap=await getSnapshot();
+  const merged=mergeDiary(snap?.data?.records||null,db);
+  const payload={kind:'full_snapshot',version:3,saved_at:new Date().toISOString(),records:merged};
+  if(snap)await preserveVersion(snap);
+  let result;
+  if(snap){
+   // Compare-and-swap prevents overwriting a concurrent cloud update.
+   result=await client.from('health_entries').update({
+    data:payload,recorded_at:new Date().toISOString(),updated_at:new Date().toISOString()
+   }).eq('id',snap.id).eq('updated_at',snap.updated_at).select('id,updated_at');
+   if(result.error)throw result.error;
+   if(!result.data?.length)throw Error('Cloud changed during upload; retrying safely.');
+  }else{
+   result=await client.from('health_entries').insert({entry_type:'daily_checkin',data:payload}).select('id,updated_at');
+   if(result.error)throw result.error;
+  }
+  cloudRevision=result.data?.[0]?.updated_at||null;
+  // If a new entry arrived while uploading, don't replace it with an older snapshot.
+  db=mergeDiary(merged,db);
+  localStorage.setItem(KEY,JSON.stringify(db));
+  const t=new Date().toISOString();
+  localStorage.setItem(lastKey(),t);
+  clearPending();
+  status('✓ Saved to cloud: '+new Date(t).toLocaleString());
+ }catch(e){
+  markPending();
+  status('⚠ Saved on this device; cloud sync pending. '+e.message);
+ }finally{
+  busy=false;
+  if(pending){pending=false;queue()}
+ }
+}
+function queue(){
+ if(!enabled||!user)return;
+ markPending();
+ clearTimeout(timer);
+ timer=setTimeout(upload,350);
+ status(navigator.onLine?'Saved on device · uploading…':'Saved on device · waiting for internet…');
+}
 window.addEventListener('wellbeing-local-saved',queue);
-window.cloudSendLink=async()=>{const email=document.getElementById('cloudEmail').value.trim();if(!email)return alert('Enter your email address');status('Sending sign-in email…');const {error}=await client.auth.signInWithOtp({email,options:{emailRedirectTo:location.origin+location.pathname}});status(error?'Sign-in error: '+error.message:'Check your email for your sign-in link.');};
-window.cloudUpload=async()=>{if(!user)return;let snap;try{snap=await getSnapshot();}catch(e){return status('Cannot check cloud data: '+e.message);}if(snap?.data?.records && !Object.keys(db.daily||{}).length && !(db.quick||[]).length && !(db.peaks||[]).length)return alert('Upload blocked: this device has no historical readings, but the cloud does. Restore your cloud copy first.');if(snap&&!confirm('A cloud copy exists. This will save a previous version and then replace the current cloud copy. Have you exported a JSON backup?'))return;if(!confirm('Upload this device’s health records to Supabase?'))return;enabled=true;localStorage.setItem(syncKey(),'yes');await upload();};
-window.cloudDownload=async()=>{if(!user)return;try{const snap=await getSnapshot();if(!snap?.data?.records)return status('No cloud backup found. Upload this device first.');if(!confirm('Replace this device’s local records with the cloud copy? Export a JSON backup first.'))return;enabled=false;const rec=snap.data.records;if(!rec.daily||!Array.isArray(rec.peaks))throw Error('Cloud data is not a valid health backup');setAccountDiary(user.id,rec,true);enabled=false;localStorage.setItem(syncKey(),'no');status('✓ Cloud copy restored. Automatic cloud uploads paused for safety. Review your records first.');}catch(e){status('Restore failed: '+e.message);}};
-window.cloudHistory=async()=>{if(!user)return;const box=document.getElementById('cloudHistoryList');box.textContent='Loading previous backups…';try{const {data,error}=await client.from('health_entries').select('id,data').eq('entry_type','daily_checkin').eq('data->>kind','snapshot_history').order('created_at',{ascending:false}).limit(30);if(error)throw error;box.innerHTML=data.length?'<p>Previous cloud versions (up to 30 shown). Restoring one replaces local records only after confirmation.</p>'+data.map((x,i)=>`<button type="button" data-history="${i}">${safe(new Date(x.data.saved_at).toLocaleString())}</button>`).join(' '):'<p>No earlier cloud versions yet. A previous version is saved before overwriting an existing cloud copy, at most once per day.</p>';box.querySelectorAll('[data-history]').forEach(b=>b.onclick=()=>{const rec=data[Number(b.dataset.history)].data.records;if(!rec?.daily||!Array.isArray(rec.peaks))return alert('Invalid backup.');if(!confirm('Replace LOCAL records with this older cloud version? First export a JSON backup of current records.'))return;enabled=false;localStorage.setItem(syncKey(),'no');setAccountDiary(user.id,rec,true);status('Older backup restored locally. Automatic uploads paused. Review your records first.');});}catch(e){box.textContent='Unable to load previous backups: '+e.message;}};
-window.cloudSignOut=async()=>{enabled=false;await client.auth.signOut();user=null;activeAccount='';setSignedOutDiary();show();};
-let activeAccount='';
+window.addEventListener('online',()=>{if(enabled&&hasPending())queue()});
+window.addEventListener('visibilitychange',()=>{if(!document.hidden&&enabled&&hasPending())queue()});
+window.cloudSendLink=async()=>{
+ const email=document.getElementById('cloudEmail').value.trim();
+ if(!email)return alert('Enter your email address');
+ status('Sending sign-in email…');
+ const {error}=await client.auth.signInWithOtp({email,options:{emailRedirectTo:location.origin+location.pathname}});
+ status(error?'Sign-in error: '+error.message:'Check your email for your sign-in link.');
+};
+window.cloudUpload=async()=>{
+ if(!user)return;
+ if(!confirm('Merge records from this device with your cloud copy, preserving entries from both? Export a JSON backup first.'))return;
+ enabled=true;localStorage.setItem(syncKey(),'yes');markPending();await upload();
+};
+window.cloudDownload=async()=>{
+ if(!user)return;
+ try{
+  const snap=await getSnapshot();
+  if(!snap?.data?.records)return status('No cloud backup found.');
+  if(!confirm('Merge your cloud backup into this device? Existing entries on this device will be kept.'))return;
+  const merged=mergeDiary(snap.data.records,db);
+  installMerged(merged);
+  markPending();
+  status('Cloud records merged locally. Upload pending.');
+  if(enabled)queue();
+ }catch(e){status('Restore failed: '+e.message)}
+};
+window.cloudHistory=async()=>{
+ if(!user)return;
+ const box=document.getElementById('cloudHistoryList');
+ box.textContent='Loading previous backups…';
+ try{
+  const {data,error}=await client.from('health_entries').select('id,data')
+  .eq('entry_type','daily_checkin').eq('data->>kind','snapshot_history')
+  .order('created_at',{ascending:false}).limit(30);
+  if(error)throw error;
+  box.innerHTML=data.length?'<p>Older cloud backups (up to 30). Selecting one merges it into local records.</p>'+
+   data.map((x,i)=>`<button type="button" data-history="${i}">${safe(new Date(x.data.saved_at).toLocaleString())}</button>`).join(' '):
+   '<p>No previous cloud versions found.</p>';
+  box.querySelectorAll('[data-history]').forEach(b=>b.onclick=()=>{
+   const rec=data[Number(b.dataset.history)].data.records;
+   if(!rec?.daily||!Array.isArray(rec.peaks))return alert('Invalid backup.');
+   if(!confirm('Merge this older cloud backup into your local diary? Export a JSON backup first.'))return;
+   installMerged(mergeDiary(rec,db));markPending();
+   status('Older backup merged locally. Upload pending.');
+   if(enabled)queue();
+  });
+ }catch(e){box.textContent='Unable to load previous backups: '+e.message}
+};
+window.cloudSignOut=async()=>{
+ clearTimeout(timer);enabled=false;await client.auth.signOut();
+ user=null;activeAccount='';setSignedOutDiary();show();
+};
 async function refresh(){
  const {data,error}=await client.auth.getUser();
- const nextUser=error?null:data.user;
- const next=nextUser?.id||'';
+ const nextUser=error?null:data.user,next=nextUser?.id||'';
  user=nextUser;
- if(user){document.getElementById('authNotice').style.display='none';}
- if(!user){activeAccount='';enabled=false;setSignedOutDiary();show();return;}
+ if(!user){activeAccount='';enabled=false;setSignedOutDiary();show();return}
+ document.getElementById('authNotice').style.display='none';
  if(next!==activeAccount||!window.diarySignedIn){
   clearTimeout(timer);enabled=false;
   try{
    const snap=await getSnapshot();
-   const cloud=snap?.data?.records||null;
-   setAccountDiary(user.id,cloud,true);
+   const local=accountLocal(user.id);
+   const merged=mergeDiary(snap?.data?.records||null,local);
+   if(!merged?.daily||!Array.isArray(merged.peaks))throw Error('Diary format invalid');
+   installMerged(merged);
    activeAccount=next;
-   // Never silently overwrite the known-good cloud snapshot on an app upgrade.
-   localStorage.setItem(syncKey(),'no');
-   status('Signed in. Your cloud data is available. Automatic uploads paused until you verify your records.');
+   enabled=true;
+   localStorage.setItem(syncKey(),'yes');
+   // Only upload automatically if the device has records not yet backed up,
+   // or if the cloud has no snapshot. Existing cloud history is never discarded.
+   if(local||!snap||hasPending()){markPending();queue()}
   }catch(e){
    activeAccount='';enabled=false;
-   status('Could not load your diary: '+e.message+'. Do not upload this device.');document.getElementById('authNotice').innerHTML='<h2>Unable to load diary</h2><p>'+String(e.message).replace(/[<>&]/g,'')+'</p><p>Cloud uploads are paused. Your cloud data has not been changed.</p>';document.getElementById('authNotice').style.display='block';
+   status('Cloud could not be checked. Local data has NOT been overwritten. '+e.message);
+   const local=accountLocal(user.id);
+   if(local){installMerged(local);activeAccount=next;}
+   else{
+    document.getElementById('authNotice').innerHTML='<h2>Unable to load diary</h2><p>Cloud unavailable and no local diary found. Please retry when online.</p>';
+    document.getElementById('authNotice').style.display='block';
+   }
   }
  }
  show();
- if(user&&!enabled&&window.diarySignedIn)status('Signed in. Automatic cloud uploads paused for safety; review your records before uploading.');
 }
 client.auth.onAuthStateChange(()=>{setTimeout(refresh,0)});
 await refresh();
